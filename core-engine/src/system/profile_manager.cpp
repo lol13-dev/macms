@@ -1,18 +1,34 @@
 // folder structure: core-engine/src/system/profile_manager.cpp
 #include "system/profile_manager.hpp"
+#include <algorithm> // for std::clamp
 #include <iostream>
 
 namespace macms::system {
 
+namespace {
+
+bool requiresAcPower(PowerProfile profile) {
+    return profile == PowerProfile::Performance ||
+           profile == PowerProfile::Maximum ||
+           profile == PowerProfile::Manual;
+}
+
+} // namespace
+
 // [CHANGE] Match the declaration order in profile_manager.hpp (overloadTicks_ before currentProfile_).
 ProfileManager::ProfileManager(SmcController& smc, ThermalMonitor& thermal, PowerMonitor& power)
-    : smc_(smc), thermal_(thermal), power_(power), overloadTicks_(0), currentProfile_(PowerProfile::Normal) {}
+    : smc_(smc), thermal_(thermal), power_(power), overloadTicks_(0), currentProfile_(PowerProfile::Normal),
+      customLeftRpm_(3200), customRightRpm_(3200) {}
 
 bool ProfileManager::setProfile(PowerProfile profile, bool /*isCharging*/) {
-    // NEW, Safety lock: Prevent Maximum mode from draining the battery and overheating
-    // [ADDED] Uses PowerMonitor::isOnACPower() (Win32 GetSystemPowerStatus on Windows).
-    if (profile == PowerProfile::Maximum && !power_.isOnACPower()) {
-        std::cerr << "[ProfileManager_WARNING] Cannot engage Maximum profile while on battery power.\n";
+    if (requiresAcPower(profile) && !power_.isOnACPower()) {
+        std::cerr << "[ProfileManager_WARNING] Cannot engage "
+                  << (profile == PowerProfile::Performance ? "Performance" :
+                      profile == PowerProfile::Maximum ? "Maximum" : "Manual")
+                  << " profile while on battery power.\n";
+        if (requiresAcPower(currentProfile_.load())) {
+            setProfile(PowerProfile::Normal);
+        }
         return false;
     }
 
@@ -20,6 +36,30 @@ bool ProfileManager::setProfile(PowerProfile profile, bool /*isCharging*/) {
     std::cout << "[ProfileManager] Profile switched to: " << getProfileName() << "\n";
 
     // Immediately apply the new fan rules
+    enforceProfileRules();
+    return true;
+}
+
+// [ADDED] Clamp Left (F0) and Right (F1) targets to safe A1707 limits and engage Manual mode.
+bool ProfileManager::setCustomFanSpeeds(int leftRpm, int rightRpm) {
+    if (!power_.isOnACPower()) {
+        std::cerr << "[ProfileManager_WARNING] Ignoring manual fan targets while on battery power.\n";
+        if (requiresAcPower(currentProfile_.load())) {
+            setProfile(PowerProfile::Normal);
+        }
+        return false;
+    }
+
+    const int clampedLeft = std::clamp(leftRpm, 2160, 5927);
+    const int clampedRight = std::clamp(rightRpm, 2160, 5927);
+
+    customLeftRpm_.store(clampedLeft);
+    customRightRpm_.store(clampedRight);
+    currentProfile_.store(PowerProfile::Manual);
+
+    std::cout << "[ProfileManager] Manual fan targets updated -> Left: "
+              << clampedLeft << " RPM, Right: " << clampedRight << " RPM\n";
+
     enforceProfileRules();
     return true;
 }
@@ -32,17 +72,34 @@ PowerProfile ProfileManager::getCurrentProfile() const {
     return currentProfile_;
 }
 
+// [ADDED] Definitions required by WebSocketDaemon to serialize active slider targets.
+int ProfileManager::getCustomLeftRpm() const {
+    return customLeftRpm_.load();
+}
+
+int ProfileManager::getCustomRightRpm() const {
+    return customRightRpm_.load();
+}
+
 std::string ProfileManager::getProfileName() const {
     switch (currentProfile_) {
         case PowerProfile::Silent: return "Silent";
         case PowerProfile::Normal: return "Normal";
         case PowerProfile::Performance: return "Performance";
         case PowerProfile::Maximum: return "Maximum";
+        case PowerProfile::Manual: return "Manual";
     }
     return "Unknown";
 }
 
 void ProfileManager::enforceProfileRules() {
+    // Revert every AC-only profile when external power is disconnected.
+    if (requiresAcPower(currentProfile_.load()) && !power_.isOnACPower()) {
+        std::cout << "\n[ProfileManager_SAFETY] AC power disconnected during a restricted profile. Reverting to Normal.\n\n";
+        setProfile(PowerProfile::Normal);
+        return;
+    }
+    
     // [+][!!] RUN the Emergency Failsafe Watchdog BEFORE enforcing any USER PROFILES.
     checkEmergencyFailsafe();
 
@@ -88,6 +145,12 @@ void ProfileManager::enforceProfileRules() {
             smc_.setFanSpeed(0, 5900);
             smc_.setFanSpeed(1, 5900);
             break;
+        
+        // [ADDED] DRIVE Left (F0) and Right (F1) fans to the user-defined targets in Manual mode.
+        case PowerProfile::Manual:
+            smc_.setFanSpeed(0, customLeftRpm_.load());
+            smc_.setFanSpeed(1, customRightRpm_.load());
+            break;
     }
 }
 
@@ -111,7 +174,7 @@ void ProfileManager::checkEmergencyFailsafe() {
         overloadTicks_++;
 
         // IF sustained for 5 consecutive SECONDS while CHOCKED in Silent Mode.
-        if (overloadTicks_ >= 5 && currentProfile_ == PowerProfile::Silent) {
+        if (overloadTicks_ >= 5 && (currentProfile_ == PowerProfile::Silent || currentProfile_ == PowerProfile::Manual)) {
             std::cout << "\n[!!] EMERGENCY FAILSAFE TRIGGERED [!!]";
             std::cout << "[!!] SUSTAINED OVERLOAD (Temp: " << data.cpuTemp
                       << "°C, Power: " << data.cpuPower << "W)\n";

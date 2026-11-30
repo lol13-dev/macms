@@ -7,10 +7,9 @@ export function useDaemon() {
   const wsRef = useRef(null);
   const [isConnected, setIsConnected] = useState(false);
   const [metrics, setMetrics] = useState(null);
+  const [history, setHistory] = useState([]);
 
   useEffect(() => {
-    // Each effect run gets its own flags, so React.StrictMode's
-    // mount -> unmount -> mount cycle can't mix up two sockets.
     let cancelled = false;
     let retryTimer = null;
 
@@ -32,7 +31,6 @@ export function useDaemon() {
       };
 
       ws.onclose = () => {
-        // Only react if this is still the *current* socket.
         if (wsRef.current === ws) {
           wsRef.current = null;
           setIsConnected(false);
@@ -55,18 +53,42 @@ export function useDaemon() {
     };
   }, []);
 
-  const setProfile = useCallback((profile) => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      console.warn('[useDaemon] Socket not open, cannot send profile:', profile);
+  useEffect(() => {
+    if (
+      !metrics ||
+      typeof metrics.cpuTemp !== 'number' ||
+      typeof metrics.gpuTemp !== 'number'
+    ) {
       return;
     }
-    // Must match handleMessage() in websocket_server.cpp exactly:
-    // json["type"] == "setProfile" and json["profile"] is a string.
-    const payload = JSON.stringify({ type: 'setProfile', profile });
-    console.log('[useDaemon] sending', payload);
-    ws.send(payload);
+
+    setHistory((previous) =>
+      [...previous, { cpuTemp: metrics.cpuTemp, gpuTemp: metrics.gpuTemp }].slice(-60)
+    );
+  }, [metrics]);
+
+  const clearHistory = useCallback(() => {
+    setHistory([]);
   }, []);
 
-  return { isConnected, metrics, setProfile };
+  const setProfile = useCallback((profile) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'setProfile', profile }));
+  }, []);
+
+  // [ADDED] Send independent Left (F0) and Right (F1) target RPMs to MacMSD.
+  const setCustomFans = useCallback((leftRpm, rightRpm) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'setCustomFanSpeeds',
+        leftRpm: Math.round(leftRpm),
+        rightRpm: Math.round(rightRpm),
+      })
+    );
+  }, []);
+
+  return { isConnected, metrics, history, setProfile, setCustomFans, clearHistory };
 }
