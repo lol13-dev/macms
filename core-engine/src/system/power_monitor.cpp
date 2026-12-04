@@ -11,6 +11,7 @@
         #define WIN32_LEAN_AND_MEAN
     #endif
     #include <windows.h>
+    #include <powrprof.h>
 #endif
 
 namespace macms::system {
@@ -99,7 +100,6 @@ PowerTelemetry PowerMonitor::getPowerTelemetry() const {
 
     CFRelease(info);
     return telemetry;
-
 #elif defined(_WIN32)
     // Windows 10/11 path: Query Win32 battery/charger state without needing admin privileges.
     SYSTEM_POWER_STATUS status{};
@@ -118,6 +118,23 @@ PowerTelemetry PowerMonitor::getPowerTelemetry() const {
     // BatteryLifePercent is 0..100 when valid, or 255 when unknown.
     if (telemetry.batteryPresent && status.BatteryLifePercent <= 100) {
         telemetry.batteryPercent = static_cast<int>(status.BatteryLifePercent);
+    }
+
+    if (!telemetry.onACPower && telemetry.batteryPresent) {
+        SYSTEM_BATTERY_STATE sbs{};
+        if (CallNtPowerInformation(SystemBatteryState, nullptr, 0, &sbs, sizeof(sbs)) == 0) {
+            telemetry.remainingMwh = static_cast<int>(sbs.RemainingCapacity);
+
+            // `sbs.Rate` is signed milliwatts (negative = discharging, 0x80000000 = unknown).
+            const LONG signedRateMw = static_cast<LONG>(sbs.Rate);
+            if (sbs.Rate != 0x80000000U && signedRateMw < 0) {
+                const double watts = static_cast<double>(-signedRateMw) / 1000.0;
+                // Physical sanity clamp: an A1707 battery cannot discharge > 95 W.
+                if (watts > 0.5 && watts <= 95.0) {
+                    telemetry.dischargeWatts = watts;
+                }
+            }
+        }
     }
 
     return telemetry;

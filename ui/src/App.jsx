@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useDaemon } from './hooks/useDaemon';
 import ThermalChart from './components/ThermalChart';
 import BatteryGuardCard from './components/BatteryGuardCard';
+import PressureCard from './components/PressureCard';
 
 const MIN_RPM = 2160;
 const MAX_RPM = 6100;
@@ -23,6 +24,8 @@ export default function App() {
     setProfile,
     setChargeLimit,
     setCustomFans,
+    setPressureEnabled,
+    setPressureTurboClamp,
     clearHistory,
   } = useDaemon();
   const activeProfile = metrics?.profile || 'Unknown';
@@ -111,7 +114,7 @@ export default function App() {
             <div style={styles.brandRow}>
               <span style={styles.brandAccent} />
               <h1 style={styles.title}>MACMS // ARMOURY CONTROL</h1>
-              <span style={styles.versionTag}>v0.7.0</span>
+              <span style={styles.versionTag}>v0.8.1-BETA</span>
             </div>
             <p style={styles.subtitle}>
               {metrics?.deviceDisplay || 'MacBook (Detecting Model...)'} • AppleSMC Hardware Telemetry &amp; Thermal Deck
@@ -178,6 +181,27 @@ export default function App() {
           thermalLatched={metrics?.thermalLatched ?? false}
           chargeControlKey={metrics?.chargeControlKey ?? 'CH0B'}
           onToggleChargeLimit={handleToggleChargeLimit}
+        />
+
+        <PressureCard
+          ipcOnline={isConnected}
+          onACPower={metrics?.onACPower ?? false}
+          pressureEnabled={metrics?.pressureEnabled ?? true}
+          pressureActive={metrics?.pressureActive ?? false}
+          pressureRedFlag={metrics?.pressureRedFlag ?? false}
+          pressureSpikeLatched={metrics?.pressureSpikeLatched ?? false}
+          pressureClampReason={metrics?.pressureClampReason ?? 'NONE'}
+          pressureRawWatts={metrics?.pressureRawWatts ?? 0}
+          pressureEmaWatts={metrics?.pressureEmaWatts ?? 0}
+          pressureHighThresholdW={metrics?.pressureHighThresholdW ?? 13.0}
+          pressureLowThresholdW={metrics?.pressureLowThresholdW ?? 9.5}
+          pressureThrottledCount={metrics?.pressureThrottledCount ?? 0}
+          pressureProtectedCount={metrics?.pressureProtectedCount ?? 0}
+          pressureForegroundApp={metrics?.pressureForegroundApp ?? 'none'}
+          pressureTurboOptIn={metrics?.pressureTurboOptIn ?? false}
+          pressureTurboClamped={metrics?.pressureTurboClamped ?? false}
+          onTogglePressure={setPressureEnabled}
+          onToggleTurboClamp={setPressureTurboClamp}
         />
 
         {/* Live 60-Second Thermal History Graph */}

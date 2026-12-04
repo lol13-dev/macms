@@ -11,19 +11,31 @@ namespace macms::ipc {
 // [REMOVE!]       profile_(profile),
 // [REMOVE!]       tracker_(tracker),
 // [REMOVE!]       isRunning_(false) {
+// [REMOVE!] WebSocketDaemon::WebSocketDaemon(system::ThermalMonitor& thermal,
+// [REMOVE!]                                  system::PowerMonitor& power,
+// [REMOVE!]                                  system::ProfileManager& profile,
+// [REMOVE!]                                  timer::SessionTracker& tracker)
+// [REMOVE!]     : thermal_(thermal),
+// [REMOVE!]       power_(power),
+// [REMOVE!]       profile_(profile),
+// [REMOVE!]       tracker_(tracker),
+// [REMOVE!]       deviceId_(system::HardwareInfo::detect()),
+// [REMOVE!]       isRunning_(false) {
 
 // [ADD!] EDUCATIONAL NOTE — Member Initializer List Order:
-// In C++, reference members (`thermal_`, `power_`, `profile_`, `tracker_`) CANNOT be
-// default-constructed and assigned later inside `{ ... }` because a C++ reference can
-// never be null or rebound after creation. They MUST be bound in the `: member(arg)`
+// In C++, reference members (`thermal_`, `power_`, `profile_`, `pressure_`, `tracker_`)
+// CANNOT be default-constructed and assigned later inside `{ ... }` because a C++ reference
+// can never be null or rebound after creation. They MUST be bound in the `: member(arg)`
 // initializer list in the exact order they are declared in `websocket_server.hpp`.
 WebSocketDaemon::WebSocketDaemon(system::ThermalMonitor& thermal,
                                  system::PowerMonitor& power,
                                  system::ProfileManager& profile,
+                                 system::ProcessPressureManager& pressure, // [ADD! v0.8.1-BETA]
                                  timer::SessionTracker& tracker)
     : thermal_(thermal),
       power_(power),
       profile_(profile),
+      pressure_(pressure), // [ADD! v0.8.1-BETA]
       tracker_(tracker),
       deviceId_(system::HardwareInfo::detect()),
       isRunning_(false) {
@@ -112,17 +124,20 @@ void WebSocketDaemon::broadcastMetrics() {
     // `batteryPresent`, and `batteryPercent` from a single Win32 `GetSystemPowerStatus()`
     // (or macOS `IOPSCopyPowerSourcesInfo()`) call. This avoids 3x redundant OS calls
     // and prevents torn reads where `onACPower` and `isCharging` disagree mid-unplug.
-    // I ADDED `BatteryGuardStatus` to the JSON payload so the React UI can display the 80% SoC
+    // Added `BatteryGuardStatus` and `PressureTelemetry` so the React UI can display both
+    // the 80% SoC cap and the v0.8.1-BETA Pressure battery endurance engine state.
     const system::PowerTelemetry power = power_.getPowerTelemetry();
     const system::BatteryGuardStatus battGuard = profile_.getBatteryGuardStatus();
+    // [REMOVE!] const system::PressureStatus pressure = pressure_.getStatus();
+    const system::PressureTelemetry pressure = pressure_.getStatus(); // [ADD! v0.8.1-BETA] Matches process_pressure.hpp
 
     nlohmann::json payload = {
         {"type", "metrics"},
         {"data", {
             {"cpuTemp", thermals->cpuTemp},
             {"gpuTemp", thermals->gpuTemp},
-            {"cpuPower", thermals->cpuPower},                 // [ADD!] CPU package Watts (PCPC/PCTR/PC0R)
-            {"gpuPower", thermals->gpuPower},                 // [ADD!] Discrete Radeon GPU Watts (PG0R/PGTR)
+            {"cpuPower", thermals->cpuPower},                        // [ADD!] CPU package Watts (PCPC/PCTR/PC0R)
+            {"gpuPower", thermals->gpuPower},                        // [ADD!] Discrete Radeon GPU Watts (PG0R/PGTR)
             {"fanLeftRpm", thermals->fanLeftRpm},
             {"fanRightRpm", thermals->fanRightRpm},
             {"customLeftRpm", profile_.getCustomLeftRpm()},
@@ -131,17 +146,31 @@ void WebSocketDaemon::broadcastMetrics() {
             {"sessionActive", tracker_.isSessionActive()},
             {"sessionDurationMin", tracker_.getActiveDurationMinutes()},
             // [REMOVE!] {"onACPower", profile_.isOnACPower()}
-            {"onACPower", power.onACPower},                      // [ADD!] Live AC adapter state from PowerTelemetry
-            {"isCharging", power.isCharging},                    // [ADD!] True while battery pack is actively charging
-            {"batteryPresent", power.batteryPresent},            // [ADD!] True when physical battery is detected
-            {"batteryPercent", power.batteryPercent},            // [ADD!] 0..100% State of Charge (or -1 if unknown)
-            {"batteryTemp", battGuard.batteryTempC},             // [ADD!] Pack temp (°C)
-            {"chargeLimitEnabled", battGuard.limiterEnabled},    // [ADD!] 80% SoC cap toggle state
-            {"chargingInhibited", battGuard.chargingInhibited},  // [ADD!] True when CH0B == 0x02
-            {"socLatched", battGuard.socLatched},                // [ADD!] Held by 75%–80% deadband
-            {"thermalLatched", battGuard.thermalLatched},        // [ADD!] Held by 37°C–40°C thermal guard
-            {"chargeControlKey", battGuard.activeKey},           // [ADD!] "CH0B", "BCLM", or "NONE"
-            {"deviceDisplay", deviceId_.displayLabel},           // [ADD!] Formatted header string, e.g., "MacBook Pro A1707 (C02...)"
+            {"onACPower", power.onACPower},                             // [ADD!] Live AC adapter state from PowerTelemetry
+            {"isCharging", power.isCharging},                           // [ADD!] True while battery pack is actively charging
+            {"batteryPresent", power.batteryPresent},                   // [ADD!] True when physical battery is detected
+            {"batteryPercent", power.batteryPercent},                   // [ADD!] 0..100% State of Charge (or -1 if unknown)
+            {"batteryTemp", battGuard.batteryTempC},                    // [ADD!] Pack temp (°C)
+            {"chargeLimitEnabled", battGuard.limiterEnabled},           // [ADD!] 80% SoC cap toggle state
+            {"chargingInhibited", battGuard.chargingInhibited},         // [ADD!] True when CH0B == 0x02
+            {"socLatched", battGuard.socLatched},                       // [ADD!] Held by 75%–80% deadband
+            {"thermalLatched", battGuard.thermalLatched},               // [ADD!] Held by 37°C–40°C thermal guard
+            {"chargeControlKey", battGuard.activeKey},                  // [ADD!] "CH0B", "BCLM", or "NONE"
+            {"pressureEnabled", pressure.enabled},                      // [ADD! v0.8.1-BETA] User master switch for Pressure
+            {"pressureActive", pressure.active},                        // [ADD! v0.8.1-BETA] True while actively throttling on BAT
+            {"pressureRedFlag", pressure.redFlagMode},                  // [ADD! v0.8.1-BETA] True when battery SoH <= 78%
+            {"pressureSpikeLatched", pressure.spikeLatched},            // [ADD! v0.8.1-BETA] True when Schmitt latch is engaged
+            {"pressureClampReason", pressure.clampReason},              // [ADD! v0.8.1-BETA] Diagnostic reason badge string
+            {"pressureRawWatts", pressure.rawDischargeWatts},           // [ADD! v0.8.1-BETA] Unfiltered discharge draw (W)
+            {"pressureEmaWatts", pressure.filteredDischargeWatts},      // [ADD! v0.8.1-BETA] Discrete EMA low-pass filtered draw (W)
+            {"pressureHighThresholdW", pressure.activeHighThresholdW},  // [ADD! v0.8.1-BETA] Active P_high bound (13.0 W or 10.0 W)
+            {"pressureLowThresholdW", pressure.activeLowThresholdW},    // [ADD! v0.8.1-BETA] Active P_low bound (9.5 W or 7.5 W)
+            {"pressureThrottledCount", pressure.throttledProcessCount}, // [ADD! v0.8.1-BETA] Unfocused background PIDs in LowQoS
+            {"pressureProtectedCount", pressure.protectedProcessCount}, // [ADD! v0.8.1-BETA] Shielded system/foreground PIDs
+            {"pressureForegroundApp", pressure.foregroundProcessName},  // [ADD! v0.8.1-BETA] Image name of active foreground window
+            {"pressureTurboOptIn", pressure.turboClampOptIn},           // [ADD! v0.8.1-BETA] Stage B DC Turbo Boost opt-in toggle
+            {"pressureTurboClamped", pressure.turboClampApplied},       // [ADD! v0.8.1-BETA] True while DC PROCTHROTTLEMAX == 99%
+            {"deviceDisplay", deviceId_.displayLabel},                  // [ADD!] Formatted header string, e.g., "MacBook Pro A1707 (C02...)"
             {"deviceFamily", deviceId_.familyName},             
             {"modelNumber", deviceId_.modelNumber},
             {"serialNumber", deviceId_.serialNumber}
@@ -187,14 +216,30 @@ void WebSocketDaemon::handleMessage(const ix::WebSocketMessagePtr& msg) {
         } else if (msgType == "setChargeLimit") { // [ADD!]
             // [ADD!] EDUCATIONAL NOTE — Bidirectional IPC Command for v0.7.0 Charge Limiter:
             // When the user toggles the "80% Charge Limiter" switch in the React UI, React
-            // sends `{"type": "setChargeLimit", "enabled": true/false}`. Once we wire
-            // `BatteryGuard` into `ProfileManager` in the next step, uncommenting the line
-            // below will arm/disarm the `CH0B` (`0x02` / `0x00`) MOSFET protection latch.
+            // sends `{"type": "setChargeLimit", "enabled": true/false}`, arming/disarming
+            // the `CH0B` (`0x02` / `0x00`) MOSFET protection latch.
             const bool enabled = json.value("enabled", true);
             profile_.setChargeLimitEnabled(enabled); // [ADD!] Arms/disarms CH0B (0x02 / 0x00) immediately
             std::cout << "[MacMSD] >>> Charge Limiter (80% SoC cap) toggle received: "
                       << (enabled ? "ENABLED" : "DISABLED") << "\n";
-            // profile_.setChargeLimitEnabled(enabled); // [ADD!] Uncomment once ProfileManager integrates BatteryGuard
+            // [REMOVE!] profile_.setChargeLimitEnabled(enabled); // [ADD!] Uncomment once ProfileManager integrates BatteryGuard
+        } else if (msgType == "setPressureEnabled") { // [ADD! v0.8.1-BETA]
+            // [ADD! v0.8.1-BETA] EDUCATIONAL NOTE — Bidirectional IPC Command for Pressure:
+            // When the user toggles the "Pressure Battery Endurance" switch in the React UI,
+            // React sends `{"type": "setPressureEnabled", "enabled": true/false}`. Disabling
+            // immediately calls `releaseAll()` inside `ProcessPressureManager` so every
+            // throttled background PID and DC `PROCTHROTTLEMAX` value is restored on the spot.
+            const bool enabled = json.value("enabled", true);
+            pressure_.setEnabled(enabled);
+            std::cout << "[MacMSD] >>> Pressure Battery Endurance toggle received: "
+                      << (enabled ? "ENABLED" : "DISABLED") << "\n";
+        } else if (msgType == "setPressureTurboClamp") { // [ADD! v0.8.1-BETA]
+            // Stage B Opt-In: caps Intel Turbo Boost on battery (`PROCTHROTTLEMAX = 99%`)
+            // while the Schmitt-trigger spike latch or Red Flag Mode is active.
+            const bool enabled = json.value("enabled", false);
+            pressure_.setTurboClampOptIn(enabled);
+            std::cout << "[MacMSD] >>> Pressure Stage B DC Turbo Clamp toggle received: "
+                      << (enabled ? "ENABLED" : "DISABLED") << "\n";
         }
     } catch (const std::exception& e) {
         std::cerr << "[MacMSD] >>> FATAL JSON ERROR: " << e.what() << "\n";

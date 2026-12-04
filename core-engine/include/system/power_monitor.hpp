@@ -12,6 +12,8 @@ struct PowerTelemetry {
     bool isCharging{false};      // true while battery pack is actively charging
     bool batteryPresent{false};  // true when a physical battery pack is detected
     int  batteryPercent{-1};     // 0..100 State of Charge (SoC), or -1 if unavailable
+    double dischargeWatts{0.0}; // [NEW ADD for v0.8.2-Beta] Instantaneous battery discharge power (Watts) from OS telemetry
+    int remainingMwh{0};        // [NEW ADD for v0.8.2-Beta] Remaining battery energy (mWh) from OS telemetry
 };
 
 // READS the REAL power source from the macOS (IOKit Power Sources API).
