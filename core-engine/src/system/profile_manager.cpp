@@ -15,10 +15,28 @@ bool requiresAcPower(PowerProfile profile) {
 
 } // namespace
 
-// [CHANGE] Match the declaration order in profile_manager.hpp (overloadTicks_ before currentProfile_).
+// [REMOVE!] ProfileManager::ProfileManager(SmcController& smc, ThermalMonitor& thermal, PowerMonitor& power)
+// [REMOVE!]     : smc_(smc), thermal_(thermal), power_(power), overloadTicks_(0), currentProfile_(PowerProfile::Normal),
+// [REMOVE!]       customLeftRpm_(3200), customRightRpm_(3200) {}
+
+// [ADD!] EDUCATIONAL NOTE — C++ Member Initialization Order (`-Wreorder`):
+// C++ always initializes class members in the exact order they are declared inside
+// `profile_manager.hpp`—regardless of the order written after `:`. Putting `batteryGuard_`
+// right after `power_` and before `overloadTicks_` avoids compiler `-Wreorder` warnings
+// and ensures `smc_`, `thermal_`, and `power_` are bound before `batteryGuard_` receives them.
 ProfileManager::ProfileManager(SmcController& smc, ThermalMonitor& thermal, PowerMonitor& power)
-    : smc_(smc), thermal_(thermal), power_(power), overloadTicks_(0), currentProfile_(PowerProfile::Normal),
-      customLeftRpm_(3200), customRightRpm_(3200) {}
+    : smc_(smc),
+      thermal_(thermal),
+      power_(power),
+      batteryGuard_(smc, thermal, power),
+      overloadTicks_(0),
+      currentProfile_(PowerProfile::Normal),
+      customLeftRpm_(3200),
+      customRightRpm_(3200) {
+    // [ADD!] Probe `CH0B` (or `BCLM`) on startup via read-first verification and clear any
+    // stale `0x02` charging-inhibit bit left behind if Windows previously crashed or BSOD'd.
+    batteryGuard_.initialize();
+}
 
 bool ProfileManager::setProfile(PowerProfile profile, bool /*isCharging*/) {
     if (requiresAcPower(profile) && !power_.isOnACPower()) {
@@ -40,7 +58,7 @@ bool ProfileManager::setProfile(PowerProfile profile, bool /*isCharging*/) {
     return true;
 }
 
-// [ADDED] Clamp Left (F0) and Right (F1) targets to safe A1707 limits and engage Manual mode.
+// Clamp Left (F0) and Right (F1) targets to safe A1707 limits and engage Manual mode.
 bool ProfileManager::setCustomFanSpeeds(int leftRpm, int rightRpm) {
     if (!power_.isOnACPower()) {
         std::cerr << "[ProfileManager_WARNING] Ignoring manual fan targets while on battery power.\n";
@@ -72,13 +90,34 @@ PowerProfile ProfileManager::getCurrentProfile() const {
     return currentProfile_;
 }
 
-// [ADDED] Definitions required by WebSocketDaemon to serialize active slider targets.
+// Definitions required by WebSocketDaemon to serialize active slider targets.
 int ProfileManager::getCustomLeftRpm() const {
     return customLeftRpm_.load();
 }
 
 int ProfileManager::getCustomRightRpm() const {
     return customRightRpm_.load();
+}
+
+// [ADD!] EDUCATIONAL NOTE — Immediate Hardware Actuation on UI Toggle:
+// `BatteryGuard::setLimiterEnabled()` updates its `std::atomic<bool>` flag and immediately
+// runs `evaluate()` inside `BatteryGuard`'s mutex. That means clicking the 80% Limiter toggle
+// in React flips `CH0B` (`0x00` <-> `0x02`) within milliseconds instead of waiting for the
+// next 1,000 ms main-loop tick.
+void ProfileManager::setChargeLimitEnabled(bool enabled) {
+    batteryGuard_.setLimiterEnabled(enabled);
+}
+
+bool ProfileManager::isChargeLimitEnabled() const {
+    return batteryGuard_.isLimiterEnabled();
+}
+
+bool ProfileManager::isChargingInhibited() const {
+    return batteryGuard_.isChargingInhibited();
+}
+
+BatteryGuardStatus ProfileManager::getBatteryGuardStatus() const {
+    return batteryGuard_.getStatus();
 }
 
 std::string ProfileManager::getProfileName() const {
@@ -93,6 +132,14 @@ std::string ProfileManager::getProfileName() const {
 }
 
 void ProfileManager::enforceProfileRules() {
+    // [ADD!] EDUCATIONAL NOTE — Why `batteryGuard_.evaluate()` Runs First:
+    // Notice the `if (...) return;` block right below this line when AC power is unplugged.
+    // By running `batteryGuard_.evaluate()` BEFORE that early return, `BatteryGuard` is
+    // guaranteed to see `onACPower == false` on the exact tick you unplug the USB-C charger,
+    // immediately clearing its hysteresis latches and resetting `CH0B = 0x00` so the MacBook
+    // is ready to charge the next time you plug in.
+    batteryGuard_.evaluate();
+
     // Revert every AC-only profile when external power is disconnected.
     if (requiresAcPower(currentProfile_.load()) && !power_.isOnACPower()) {
         std::cout << "\n[ProfileManager_SAFETY] AC power disconnected during a restricted profile. Reverting to Normal.\n\n";
@@ -109,7 +156,7 @@ void ProfileManager::enforceProfileRules() {
     // setFanSpeed() switches the fan to manual mode itself and logs any SMC failure.
     switch (currentProfile_) {
         case PowerProfile::Silent:
-            // [ADDED] Note: On A1707, SmcController clamps 2000 RPM up to hardware minimum F0Mn (2160 RPM).
+            // Note: On A1707, SmcController clamps 2000 RPM up to hardware minimum F0Mn (2160 RPM).
             if (thermals->cpuTemp < 75.0) {
                 smc_.setFanSpeed(0, 2000);
                 smc_.setFanSpeed(1, 2000);
@@ -122,13 +169,13 @@ void ProfileManager::enforceProfileRules() {
         case PowerProfile::Normal:
             // FIXED: writing 0 to the target does NOT release control.
             // Switch the fans back to AUTOMATIC mode so the T1 SMC drives them again.
-            // [ADDED] Skips redundant SMC writes if FS! bitmask is already 0 (Auto).
+            // Skips redundant SMC writes if FS! bitmask is already 0 (Auto).
             smc_.releaseFanControl(0);
             smc_.releaseFanControl(1);
             break;
 
         case PowerProfile::Performance:
-            // [ADDED] Engages 4800 RPM cooling under load (> 60°C); restores Auto mode when cool.
+            // Engages 4800 RPM cooling under load (> 60°C); restores Auto mode when cool.
             if (thermals->cpuTemp > 60.0) {
                 smc_.setFanSpeed(0, 4800);
                 smc_.setFanSpeed(1, 4800);
@@ -141,12 +188,12 @@ void ProfileManager::enforceProfileRules() {
             break;
 
         case PowerProfile::Maximum:
-            // [ADDED] Locks both fans near the A1707 hardware ceiling (F0Mx = 5927 RPM).
+            // Locks both fans near the A1707 hardware ceiling (F0Mx = 5927 RPM).
             smc_.setFanSpeed(0, 5900);
             smc_.setFanSpeed(1, 5900);
             break;
         
-        // [ADDED] DRIVE Left (F0) and Right (F1) fans to the user-defined targets in Manual mode.
+        // DRIVE Left (F0) and Right (F1) fans to the user-defined targets in Manual mode.
         case PowerProfile::Manual:
             smc_.setFanSpeed(0, customLeftRpm_.load());
             smc_.setFanSpeed(1, customRightRpm_.load());
@@ -184,7 +231,7 @@ void ProfileManager::checkEmergencyFailsafe() {
             overloadTicks_ = 0; // RESET the counter.
         }
     } else {
-        // [+] Cooldown: gradually decay ticks to PREVENT flip-floping.
+        // Cooldown: gradually decay ticks to PREVENT flip-floping.
         if (overloadTicks_ > 0) overloadTicks_--; 
     }
 }

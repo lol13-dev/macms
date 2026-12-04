@@ -5,6 +5,7 @@
 #include <optional>
 #include <array>
 #include <cstdint>
+#include <mutex>
 
 #ifdef __APPLE__
     #include <IOKit/IOKitLib.h>
@@ -47,6 +48,7 @@ public:
     bool writeKey(std::string_view keyName, const SmcKeyData& data);
 
     // [ADD] These convenience methods provide decoded temperature and fan-speed values.
+    std::optional<double> readTemperature(std::string_view keyName);
     std::optional<double> getCpuTemperature();
     std::optional<int> getFanSpeed(int fanIndex);
 
@@ -55,6 +57,12 @@ public:
 
     // [NOTE] releaseFanControl returns the selected fan to automatic platform control.
     bool releaseFanControl(int fanIndex);
+
+    // [ADD v0.7.0] Verified 1-byte SMC read/write helpers for BatteryGuard (`CH0B` / `BCLM`):
+    //   - readByteVerified: confirms exact 1-byte width and reads live byte.
+    //   - writeByteVerified: enforces allowlist, reads first, writes, and verifies via read-back.
+    bool readByteVerified(std::string_view keyName, uint8_t& outValue);
+    bool writeByteVerified(std::string_view keyName, uint8_t value);
 
     // [ADD] dumpFanKeys is a diagnostic helper that prints key metadata and raw bytes.
     void dumpFanKeys();
@@ -67,6 +75,8 @@ private:
     // [NOTE] On Windows this handle represents the opened \\.\AppleSMC device.
     HANDLE connection_{INVALID_HANDLE_VALUE};
 #endif
+    // [ADD v0.7.0] RECURSIVE mutex SERIALIZED access to the AppleSMC connection for thread safety.
+    mutable std::recursive_mutex mutex_;
 
     // [ADD] isConnected checks whether the platform-specific connection handle is active.
     bool isConnected() const;

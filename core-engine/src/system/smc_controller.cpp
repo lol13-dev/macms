@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include <algorithm>
+#include <cmath>
 
 namespace macms::system {
 
@@ -29,6 +30,8 @@ struct WinSmcRequest {
     uint8_t  data[32];
 };
 #pragma pack(pop)
+
+static_assert(sizeof(WinSmcRequest) == 37u, "WinSmcRequest must be packed to 37 bytes");
 #endif
 
 namespace {
@@ -43,6 +46,7 @@ constexpr uint32_t fourCC(const char (&s)[5]) {
 
 constexpr uint32_t kTypeFpe2 = fourCC("fpe2"); // unsigned 14.2 fixed point, big-endian (older Macs)
 constexpr uint32_t kTypeFlt  = fourCC("flt ");  // 32-bit float, little-endian (2016+ Macs)
+constexpr uint32_t kTypeSp78 = fourCC("sp78");
 constexpr uint32_t kTypeUi8  = fourCC("ui8 ");
 constexpr uint32_t kTypeUi16 = fourCC("ui16");
 
@@ -69,7 +73,63 @@ std::optional<double> decodeNumber(const SmcKeyData& d) {
     return std::nullopt;
 }
 
+// [ADD v0.7.0] Strict allowlist for 1-byte SMC charging control mutations.
+bool isAllowedChargeControlWrite(std::string_view keyName, uint8_t value) {
+    if (keyName == "CH0B") {
+        // 0x00 = normal charging enabled, 0x02 = charging path inhibited on A1707
+        return (value == 0x00u || value == 0x02u);
+    }
+    if (keyName == "BCLM") {
+        // 75..100% battery charge ceiling fallback
+        return (value >= 75u && value <= 100u);
+    }
+    return false;
+}
+
 } // namespace
+
+bool SmcController::readByteVerified(std::string_view keyName, uint8_t& outValue) {
+    if (keyName.size() != 4) return false;
+
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto data = readKey(keyName);
+    if (!data || data->dataSize != 1u) {
+        return false;
+    }
+
+    outValue = data->bytes[0];
+    return true;
+}
+
+bool SmcController::writeByteVerified(std::string_view keyName, uint8_t value) {
+    if (!isAllowedChargeControlWrite(keyName, value)) {
+        std::cerr << "[SMC_SECURITY] Blocked unapproved 1-byte write to key '" << keyName << "'\n";
+        return false;
+    }
+
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+
+    uint8_t currentValue = 0u;
+    if (!readByteVerified(keyName, currentValue)) {
+        return false;
+    }
+    if (currentValue == value) return true;
+
+    SmcKeyData in{};
+    in.dataSize = 1u;
+    in.dataType = kTypeUi8;
+    in.bytes[0] = value;
+    if (!writeKey(keyName, in)) {
+        return false;
+    }
+
+    uint8_t postCheck = 0u;
+    if (!readByteVerified(keyName, postCheck)) {
+        return false;
+    }
+
+    return (postCheck == value);
+}
 
 #ifdef __APPLE__
 // macOS Kernel Memory Map for SMC Communication (Strict 80-byte alignment)
@@ -107,6 +167,8 @@ typedef struct {
     uint32_t                  data32;
     uint8_t                   bytes[32];
 } AppleSMCParamStruct;
+
+static_assert(sizeof(AppleSMCParamStruct) == 80u, "AppleSMCParamStruct must be packed to 80 bytes");
 #endif
 
 SmcController::SmcController() {
@@ -333,6 +395,8 @@ bool SmcController::callSmc(uint8_t command, const SMCKey& key, const SmcKeyData
 
 std::optional<SmcKeyData> SmcController::readKey(std::string_view keyName) {
     // [NOTE] On Windows the read call itself supplies the bytes and inferred data type.
+    // [ADD] The recursive mutex ensures that multiple threads cannot simultaneously access the SMC connection, preventing race conditions and ensuring thread safety.
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     SMCKey key = makeKey(keyName);
     SmcKeyData input{}, output{};
     if (!callSmc(kSMCReadKey, key, input, output)) return std::nullopt;
@@ -350,6 +414,8 @@ SMCKey SmcController::makeKey(std::string_view str) {
 }
 
 bool SmcController::writeKey(std::string_view keyName, const SmcKeyData& data) {
+    // [ADD] The recursive mutex ensures that multiple threads cannot simultaneously access the SMC connection, preventing race conditions and ensuring thread safety.
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     // [NOTE] writeKey converts the name once and forwards the caller's size and bytes to callSmc.
     SMCKey key = makeKey(keyName);
     SmcKeyData output{};
@@ -361,6 +427,27 @@ std::optional<double> SmcController::readNumber(std::string_view keyName) {
     auto data = readKey(keyName);
     if (!data) return std::nullopt;
     return decodeNumber(*data);
+}
+
+std::optional<double> SmcController::readTemperature(std::string_view keyName) {
+    auto data = readKey(keyName);
+    if (!data) return std::nullopt;
+
+    std::optional<double> temperature;
+    if (data->dataType == kTypeSp78 && data->dataSize == 2u) {
+        const int16_t raw = static_cast<int16_t>(
+            (static_cast<uint16_t>(data->bytes[0]) << 8) | data->bytes[1]
+        );
+        temperature = raw / 256.0;
+    } else {
+        temperature = decodeNumber(*data);
+    }
+
+    if (!temperature || !std::isfinite(*temperature) ||
+        *temperature < -10.0 || *temperature > 130.0) {
+        return std::nullopt;
+    }
+    return temperature;
 }
 
 std::optional<double> SmcController::getCpuTemperature() {
@@ -469,6 +556,7 @@ bool SmcController::setFanSpeed(int fanIndex, int targetRpm) {
 
 void SmcController::dumpFanKeys() {
     // [ADD] This diagnostic method prints raw key metadata and bytes to help identify supported fan keys.
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::cout << "[SMC] ---- fan key dump ----\n";
     for (const char* k : {"FNum", "FS! ", "F0Md", "F0Mn", "F0Mx", "F0Tg", "F0Ac", "F1Md", "F1Tg", "F1Ac"}) {
         auto d = readKey(k);

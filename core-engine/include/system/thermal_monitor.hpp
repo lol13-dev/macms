@@ -2,17 +2,19 @@
 #pragma once
 #include "system/smc_controller.hpp"
 #include <optional>
+#include <string_view> // [NEW ADD]
 
 namespace macms::system {
 
 // A UNIFIED struct CONTAINING everything the UI NEEDS in ONE PACKAGE.
 struct ThermalData {
-    double cpuTemp;
-    double gpuTemp;
-    int fanLeftRpm;
-    int fanRightRpm;
-    double cpuPower; // [+] new struct
-    double gpuPower; // [+] new struct
+    double cpuTemp{0.0};
+    double gpuTemp{0.0};
+    double batteryTemp{0.0}; // [+] new struct
+    int fanLeftRpm{0};
+    int fanRightRpm{0};
+    double cpuPower{0.0}; // [+] new struct
+    double gpuPower{0.0}; // [+] new struct
 };
 
 class ThermalMonitor {
@@ -35,6 +37,11 @@ private:
 
     // HELPER specifically for reading the GPU temperature logic.
     std::optional<double> getGpuTemperature();
+
+    // [NEW ADD] Helpers for decoding CPU and GPU package power telemetry from AppleSMC.
+    std::optional<double> getCpuPower();
+    std::optional<double> getGpuPower();
+    std::optional<double> readPowerWatts(std::string_view keyName);
 };
 
 } // end of namespace macms::system 

@@ -4,6 +4,8 @@
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <nlohmann/json.hpp>
 #include "system/thermal_monitor.hpp"
+#include "system/power_monitor.hpp"   // [ADD!] Needed so WebSocketDaemon can read AC, charging, and battery SoC %.
+#include "system/hardware_info.hpp"
 #include "system/profile_manager.hpp"
 #include "timer/session_tracker.hpp"
 #include <atomic>
@@ -13,8 +15,21 @@ namespace macms::ipc {
 
 class WebSocketDaemon {
 public:
-    // TAKES references to my CORE MANAGERS to READ data AND APPLY UI commands.
-    WebSocketDaemon(system::ThermalMonitor& thermal, system::ProfileManager& profile, timer::SessionTracker& tracker);
+    // [REMOVE!] // TAKES references to my CORE MANAGERS to READ data AND APPLY UI commands.
+    // [REMOVE!] WebSocketDaemon(system::ThermalMonitor& thermal, system::ProfileManager& profile, timer::SessionTracker& tracker);
+
+    // [ADD!] EDUCATIONAL NOTE — Dependency Injection via Non-Owning References (`&`):
+    // Instead of creating its own PowerMonitor or copying one, WebSocketDaemon accepts a
+    // reference (`system::PowerMonitor&`) to the single instance created in `main.cpp`.
+    // In C++, passing by reference:
+    //   1. Copies zero bytes (it passes a memory address under the hood).
+    //   2. Guarantees all subsystems observe the exact same hardware state.
+    //   3. Keeps ownership clear: `main.cpp` owns the lifetime of `power`, while
+    //      `WebSocketDaemon` only borrows read access to it.
+    WebSocketDaemon(system::ThermalMonitor& thermal,
+                    system::PowerMonitor& power,
+                    system::ProfileManager& profile,
+                    timer::SessionTracker& tracker);
 
     // Destructor.
     ~WebSocketDaemon();
@@ -26,22 +41,20 @@ public:
     bool start(int port = 8080);
     void stop();
 
-    // SCRAPES data from the monitors and broadcasts JSO to the React Frontend.
+    // SCRAPES data from the monitors and broadcasts JSON to the React Frontend.
     void broadcastMetrics();
 
 private:
     system::ThermalMonitor& thermal_;
+    system::PowerMonitor& power_;     // [ADD!] Borrowed reference to query live battery SoC % and AC adapter status.
     system::ProfileManager& profile_;
     timer::SessionTracker& tracker_;
+    system::DeviceIdentity deviceId_;
     
-    // ix::WebSocketServer server_;
-    // std::atomic<bool> isRunning_{false};
     // FIXED: I use a unique_ptr to AVOID atomic copy-assignment restrictions.
     std::unique_ptr<ix::WebSocketServer> server_;
     std::atomic<bool> isRunning_{false};
 
-    // CALLBACK to handle incoming profile changes from the React UI.
-    // void handleMessage(std::shared_ptr<ix::ConnectionState> connectionState, ix::WebSocket& webSocket, const ix::WebSocketMessagePtr& msg);
     // FIXED: SIMPLIFIED signature for processing incoming JSON.
     void handleMessage(const ix::WebSocketMessagePtr& msg);
 };

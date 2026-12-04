@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useDaemon } from './hooks/useDaemon';
 import ThermalChart from './components/ThermalChart';
+import BatteryGuardCard from './components/BatteryGuardCard';
 
 const MIN_RPM = 2160;
 const MAX_RPM = 6100;
@@ -15,7 +16,15 @@ const PROFILES = [
 ];
 
 export default function App() {
-  const { isConnected, metrics, history, setProfile, setCustomFans, clearHistory } = useDaemon();
+  const {
+    isConnected,
+    metrics,
+    history,
+    setProfile,
+    setChargeLimit,
+    setCustomFans,
+    clearHistory,
+  } = useDaemon();
   const activeProfile = metrics?.profile || 'Unknown';
   const isPluggedIn = metrics?.onACPower ?? false;
   const isManualActive = isConnected && activeProfile === 'Manual';
@@ -84,6 +93,10 @@ export default function App() {
     }
   };
 
+  const handleToggleChargeLimit = (enabled) => {
+    setChargeLimit(enabled);
+  };
+
   const cpuTemp = metrics?.cpuTemp ?? 0;
   const gpuTemp = metrics?.gpuTemp ?? 0;
   const leftRpm = metrics?.fanLeftRpm ?? 0;
@@ -98,9 +111,11 @@ export default function App() {
             <div style={styles.brandRow}>
               <span style={styles.brandAccent} />
               <h1 style={styles.title}>MACMS // ARMOURY CONTROL</h1>
-              <span style={styles.versionTag}>v0.3.0-ALPHA</span>
+              <span style={styles.versionTag}>v0.7.0</span>
             </div>
-            <p style={styles.subtitle}>MacBook Pro A1707 • AppleSMC Hardware Telemetry &amp; Thermal Deck</p>
+            <p style={styles.subtitle}>
+              {metrics?.deviceDisplay || 'MacBook (Detecting Model...)'} • AppleSMC Hardware Telemetry &amp; Thermal Deck
+            </p>
           </div>
 
           <div style={styles.statusGroup}>
@@ -149,6 +164,21 @@ export default function App() {
             />
           </div>
         </section>
+
+        <BatteryGuardCard
+          ipcOnline={isConnected}
+          onACPower={metrics?.onACPower}
+          isCharging={metrics?.isCharging}
+          batteryPresent={metrics?.batteryPresent}
+          batteryPercent={metrics?.batteryPercent}
+          batteryTemp={metrics?.batteryTemp}
+          chargeLimitEnabled={metrics?.chargeLimitEnabled ?? true}
+          chargingInhibited={metrics?.chargingInhibited ?? false}
+          socLatched={metrics?.socLatched ?? false}
+          thermalLatched={metrics?.thermalLatched ?? false}
+          chargeControlKey={metrics?.chargeControlKey ?? 'CH0B'}
+          onToggleChargeLimit={handleToggleChargeLimit}
+        />
 
         {/* Live 60-Second Thermal History Graph */}
         <ThermalChart history={history} onClear={clearHistory} />

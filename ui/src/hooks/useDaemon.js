@@ -77,6 +77,12 @@ export function useDaemon() {
     ws.send(JSON.stringify({ type: 'setProfile', profile }));
   }, []);
 
+  const setChargeLimit = useCallback((enabled) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'setChargeLimit', enabled }));
+  }, []);
+
   // [ADDED] Send independent Left (F0) and Right (F1) target RPMs to MacMSD.
   const setCustomFans = useCallback((leftRpm, rightRpm) => {
     const ws = wsRef.current;
@@ -90,5 +96,5 @@ export function useDaemon() {
     );
   }, []);
 
-  return { isConnected, metrics, history, setProfile, setCustomFans, clearHistory };
+  return { isConnected, metrics, history, setProfile, setChargeLimit, setCustomFans, clearHistory };
 }
